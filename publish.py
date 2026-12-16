@@ -84,7 +84,8 @@ def publish_youtube(job, files):
     notes = []
     for c in job.get('captions', []):
         try:
-            run(C, 'YOUTUBE_UPLOAD_CAPTION_TRACK', {'videoId': vid, 'language': c['lang'], 'name': c.get('name', ''),
+            run(C, 'YOUTUBE_UPLOAD_CAPTION_TRACK', {'videoId': vid, 'language': c['lang'],
+                                                     'name': c.get('name') or {'ru': 'Русский', 'en': 'English'}.get(c['lang'], c['lang']),
                                                      'isDraft': False, 'file': path(c['file'])}, acc)
             log('  субтитры', c['lang'])
         except Exception as e: notes.append('субтитры %s: %s' % (c['lang'], e))
