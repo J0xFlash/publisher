@@ -9,7 +9,7 @@ ACC = json.load(open('accounts.json'))
 C = Composio(api_key=os.environ['COMPOSIO_API_KEY'], toolkit_versions={'googledrive': '20261208_00'},
              dangerously_allow_auto_upload_download_files=True, file_upload_dirs=[str(W)], file_download_dir=str(W))
 def drive(slug, args):
-    r = C.tools.execute(slug, args, connected_account_id=ACC['googledrive'])
+    r = C.tools.execute(slug, args, connected_account_id=ACC['googledrive'], user_id=ACC['user_id'])
     r = r if isinstance(r, dict) else r.model_dump()
     print(slug, 'ok' if r.get('successful') else 'FAIL', json.dumps(r.get('data'), ensure_ascii=False)[:600], r.get('error'), flush=True)
     if not r.get('successful'): raise SystemExit(1)

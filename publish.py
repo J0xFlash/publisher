@@ -32,7 +32,7 @@ RAW = Composio(api_key=key, toolkit_versions=VER)   # без авто-скачи
 def log(*a): print(*a, flush=True)
 
 def run(client, slug, args, acc):
-    r = client.tools.execute(slug, args, connected_account_id=acc)
+    r = client.tools.execute(slug, args, connected_account_id=acc, user_id=ACC['user_id'])
     r = r if isinstance(r, dict) else (r.model_dump() if hasattr(r, 'model_dump') else dict(r))
     if not r.get('successful', r.get('successfull')):
         raise RuntimeError('%s: %s' % (slug, str(r.get('error') or r)[:800]))
