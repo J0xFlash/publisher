@@ -1,0 +1,20 @@
+name: publish
+on:
+  # schedule:  (включается после проверки)
+  #   - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry: {description: 'Только показать план', type: boolean, default: false}
+concurrency: {group: publish, cancel-in-progress: false}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q -r requirements.txt
+      - run: python publish.py ${{ inputs.dry && '--dry' || '' }}
+        env:
+          COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
