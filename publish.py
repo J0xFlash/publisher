@@ -111,6 +111,7 @@ def main():
     for root in roots:
         queue = child(root, 'queue')
         if queue: folders += ls(queue['id'], " and mimeType = 'application/vnd.google-apps.folder'")
+    log('Папок Publisher на Drive: %d, выпусков в очереди: %d' % (len(roots), len(folders)))
     for folder in folders:
         files = {f['name']: f for f in ls(folder['id'])}
         jobs = sorted(n for n in files if n.startswith('job_') and n.endswith('.json'))
