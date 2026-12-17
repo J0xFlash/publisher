@@ -109,7 +109,7 @@ def main():
     now = dt.datetime.now(dt.timezone.utc)
     roots = find_root()
     if not roots: log('Папки %s на Drive нет, публиковать нечего' % ROOT); return
-    done = 0; errors = 0
+    done = 0; errors = 0; retry = 0
     folders = []
     for root in roots:
         queue = child(root, 'queue')
@@ -130,10 +130,13 @@ def main():
                 rename(files[n]['id'], 'done_' + n[4:]); done += 1
                 log('  готово')
             except Exception as e:
-                errors += 1; log('  ОШИБКА', e); traceback.print_exc()
-                rename(files[n]['id'], 'fail_' + n[4:])
+                if 'quotaExceeded' in str(e) or 'rateLimitExceeded' in str(e) or 'RESOURCE_EXHAUSTED' in str(e):
+                    log('  квота YouTube исчерпана, повтор в следующий час:', str(e)[:200]); retry += 1
+                else:
+                    errors += 1; log('  ОШИБКА', e); traceback.print_exc()
+                    rename(files[n]['id'], 'fail_' + n[4:])
             time.sleep(2)
-    log('Итог: опубликовано %d, ошибок %d' % (done, errors))
+    log('Итог: опубликовано %d, ошибок %d, ждут квоту %d' % (done, errors, retry))
     if errors: sys.exit(1)
 
 if __name__ == '__main__':
