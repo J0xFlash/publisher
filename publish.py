@@ -51,10 +51,10 @@ def child(folder_id, name):
     return None
 
 def find_root():
-    d = drive('GOOGLEDRIVE_LIST_FILES', {'q': "name = '%s' and mimeType = 'application/vnd.google-apps.folder' and 'root' in parents and trashed = false" % ROOT,
+    d = drive('GOOGLEDRIVE_LIST_FILES', {'q': "name = '%s' and mimeType = 'application/vnd.google-apps.folder' and trashed = false" % ROOT,
                                          'fields': 'files(id,name)'})
     fs = d.get('files') or d.get('response_data', {}).get('files') or []
-    return fs[0]['id'] if fs else None
+    return [f['id'] for f in fs]   # папок Publisher может быть несколько (Мой диск и синхронизированная с ПК)
 
 def download(file_id, client=None):
     d = drive('GOOGLEDRIVE_DOWNLOAD_FILE', {'fileId': file_id}, client)
@@ -104,12 +104,14 @@ def publish_youtube(job, files):
 
 def main():
     now = dt.datetime.now(dt.timezone.utc)
-    root = find_root()
-    if not root: log('Папки %s на Drive нет, публиковать нечего' % ROOT); return
-    queue = child(root, 'queue')
-    if not queue: log('Нет Publisher/queue'); return
+    roots = find_root()
+    if not roots: log('Папки %s на Drive нет, публиковать нечего' % ROOT); return
     done = 0; errors = 0
-    for folder in ls(queue['id'], " and mimeType = 'application/vnd.google-apps.folder'"):
+    folders = []
+    for root in roots:
+        queue = child(root, 'queue')
+        if queue: folders += ls(queue['id'], " and mimeType = 'application/vnd.google-apps.folder'")
+    for folder in folders:
         files = {f['name']: f for f in ls(folder['id'])}
         jobs = sorted(n for n in files if n.startswith('job_') and n.endswith('.json'))
         for n in jobs:
