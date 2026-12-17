@@ -68,7 +68,10 @@ def rename(file_id, name):
     drive('GOOGLEDRIVE_UPDATE_FILE_PUT', {'fileId': file_id, 'name': name})
 
 def publish_youtube(job, files):
-    acc = ACC['youtube'][job['account']]
+    a = ACC['youtube'][job['account']]
+    # upload: проверенное приложение Composio (иначе YouTube оставляет видео приватным навсегда);
+    # extras: своё приложение (своя квота) для субтитров и обложки.
+    acc, extra = (a['upload'], a.get('extras', a['upload'])) if isinstance(a, dict) else (a, a)
     def path(name):
         f = files.get(name)
         if not f: raise RuntimeError('нет файла на Drive: ' + name)
@@ -86,7 +89,7 @@ def publish_youtube(job, files):
         try:
             run(C, 'YOUTUBE_UPLOAD_CAPTION_TRACK', {'videoId': vid, 'language': c['lang'],
                                                      'name': c.get('name') or {'ru': 'Русский', 'en': 'English'}.get(c['lang'], c['lang']),
-                                                     'isDraft': False, 'file': path(c['file'])}, acc)
+                                                     'isDraft': False, 'file': path(c['file'])}, extra)
             log('  субтитры', c['lang'])
         except Exception as e: notes.append('субтитры %s: %s' % (c['lang'], e))
     if job.get('cover'):
@@ -96,7 +99,7 @@ def publish_youtube(job, files):
             cov = download(f['id'], RAW)
             url = cov.get('s3url') if isinstance(cov, dict) else None
             if not url: raise RuntimeError('нет ссылки на обложку: ' + str(cov)[:300])
-            run(C, 'YOUTUBE_UPDATE_THUMBNAIL', {'videoId': vid, 'thumbnailUrl': url}, acc)
+            run(C, 'YOUTUBE_UPDATE_THUMBNAIL', {'videoId': vid, 'thumbnailUrl': url}, extra)
             log('  обложка')
         except Exception as e: notes.append('обложка: %s' % e)
     for n in notes: log('  ВНИМАНИЕ', n)
