@@ -10,7 +10,7 @@ for root in P.find_root():
         n = x['name']
         if n.startswith('done_S') and '~' in n and n.split('~')[0][5:] in ('S1', 'S2', 'S3', 'S4', 'S5', 'S6'):
             stem, vid = n[5:-5].split('~'); new = 'upx2~%s~%s.json' % (vid, stem)
-        elif n.startswith('up1~') and n.endswith('~S7.json'):
+        elif n.startswith('up') and not n.startswith('upx') and n.endswith('~S7.json'):
             new = 'upx' + n[2:]
         else: continue
         P.rename(x['id'], new); print(n, '->', new)
