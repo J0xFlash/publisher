@@ -80,6 +80,7 @@ def rename(file_id, name):
 QUOTA = 10000          # дневная квота проекта Google (все каналы вместе)
 RESERVE = 2000         # не трогаем: ежедневная аналитика
 URGENT_H = 3           # если до выхода меньше, субтитры ставим и из резерва
+MAX_UPLOADS = 8        # видео за один запуск (чтобы уложиться во время запуска Actions)
 COST = {'upload': 1, 'update': 50, 'thumb': 50, 'caption': 400}
 QUOTA_ERR = ('quotaExceeded', 'rateLimitExceeded', 'RESOURCE_EXHAUSTED', 'uploadLimitExceeded')
 
@@ -151,7 +152,8 @@ def yt_upload(job, files, at, now, led):
     if not vid: raise RuntimeError('YouTube не вернул id: ' + json.dumps(d)[:500])
     log('  загружено: https://youtu.be/' + vid)
     if later:
-        yt_status(vid, extra, {'privacyStatus': 'private', 'publishAt': job['at'], 'selfDeclaredMadeForKids': False})
+        yt_status(vid, extra, {'privacyStatus': 'private', 'publishAt': job['at'], 'selfDeclaredMadeForKids': False,
+                              'embeddable': True, 'publicStatsViewable': True, 'license': 'youtube'})
         led.spend(COST['update']); log('  отложка на', job['at'])
     if job.get('cover'):
         try:
@@ -199,6 +201,7 @@ def main():
     # 1) загрузить все новые видео (дёшево), ближайшие первыми
     for i, (at, folder, files, n, job) in enumerate(items):
         if not n.startswith('job_'): continue
+        if ok >= MAX_UPLOADS: log('  остальные видео загружу в следующий час'); break
         log('%s/%s: %s (выход %s)' % (folder['name'], n, job.get('title', '')[:60], job['at']))
         if job.get('platform', 'youtube') != 'youtube':
             log('  площадка пока не поддержана:', job.get('platform')); continue
