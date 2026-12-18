@@ -3,9 +3,11 @@
 
 На Drive:  Publisher/queue/<выпуск>/  файлы роликов (mp4, png, srt) + задания job_*.json.
 YouTube (отложка):
-  1. Новое задание сразу загружается приватным с датой выхода (status.publishAt) + обложка.
-     Файл переименовывается в up0~<id>~<имя>.json (0 = сколько дорожек субтитров уже стоит).
-  2. Субтитры (дорого: 400 ед.) ставятся по очереди от ближайших по дате выхода, пока есть квота.
+  Порядок (правило Сергея 18.12): 1) все новые видео -> приватные с датой выхода (status.publishAt);
+  2) когда все видео загружены -> все обложки; 3) когда загружены и обложки -> субтитры (дорого: 400 ед.)
+     ТОЛЬКО к роликам ближайшего дня выхода после сегодняшнего (по Киеву), остальные ждут своих суток;
+     срочные (< URGENT_H ч до выхода) без очереди и из резерва.
+  Файл задания: up{k}~<id>~<имя>.json (k = сколько дорожек субтитров стоит, upx = обложка ещё не стоит).
      Резерв RESERVE единиц не трогаем (ежедневная аналитика ~08:00 Киев в конце квотного дня),
      кроме случаев, когда до выхода < URGENT_H часов. Все дорожки стоят -> done_<имя>~<id>.json.
   Если время выхода уже прошло, видео грузится сразу публичным.
@@ -135,7 +137,7 @@ def yt_upload(job, files, at, now, led):
     """Загрузка видео + отложка + обложка. Возвращает id ролика."""
     acc, extra, fb = yt_accounts(job)
     later = job.get('privacy', 'public') == 'public' and at > now + dt.timedelta(minutes=15)
-    need = COST['upload'] + COST['thumb'] + (COST['update'] if later else 0)
+    need = COST['upload'] + (COST['update'] if later else 0)
     if led.left(urgent=True) < need: raise Quota('quotaExceeded (свой счётчик)')
     video = path_of(files, job['video'])
     log('  видео скачано:', os.path.getsize(video) // 1024, 'КБ')
@@ -156,8 +158,7 @@ def yt_upload(job, files, at, now, led):
         yt_status(vid, extra, {'privacyStatus': 'private', 'publishAt': job['at'], 'selfDeclaredMadeForKids': False,
                               'embeddable': True, 'publicStatsViewable': True, 'license': 'youtube'})
         led.spend(COST['update']); log('  отложка на', job['at'])
-    cover_ok = set_cover(job, files, vid, extra, led)
-    return vid, cover_ok
+    return vid, not job.get('cover')   # обложку ставим позже, когда загружены все видео
 
 def small_jpeg(src, limit=1_900_000):
     """YouTube принимает обложку до 2 МБ: PNG -> JPEG, качество снижаем, пока не влезет."""
@@ -234,15 +235,39 @@ def main():
             if isinstance(e, Quota) or is_quota(e): log('  квота исчерпана, повтор в следующий час'); wait += 1; break
             err += 1; log('  ОШИБКА', e); traceback.print_exc(); rename(files[n]['id'], 'fail_' + n[4:])
         time.sleep(2)
-    # 2) субтитры по очереди от ближайших
-    for at, folder, files, n, job in items:
-        if not n.startswith('up') or '~' not in n: continue
-        k_s, vid, rest = n.split('~', 2); cover_ok = not k_s.startswith('upx'); k = int(k_s.lstrip('upx'))
+    kyiv = lambda t: t.astimezone(ZoneInfo('Europe/Kyiv')).date()
+    def state(n):
+        k_s, vid, rest = n.split('~', 2)
+        return vid, rest, not k_s.startswith('upx'), int(k_s.lstrip('upx'))
+    def save(n, files, vid, rest, cover_ok, k, caps):
+        new = ('done_%s~%s.json' % (rest[:-5], vid)) if k >= len(caps) and cover_ok else '%s%d~%s~%s' % ('up' if cover_ok else 'upx', k, vid, rest)
+        if new != n and not DRY: rename(files[n]['id'], new)
+        if new.startswith('done_'): log('  %s: готово' % rest)
+        return new
+    ups = [i for i, x in enumerate(items) if x[3].startswith('up') and x[3].count('~') >= 2]
+    left_jobs = sum(1 for x in items if x[3].startswith('job_') and x[4].get('platform', 'youtube') == 'youtube')
+    # 2) обложки: только когда загружены все видео
+    covers_left = 0
+    for i in ups:
+        at, folder, files, n, job = items[i]
+        vid, rest, cover_ok, k = state(n)
+        if cover_ok: continue
+        urgent = at - now < dt.timedelta(hours=URGENT_H)
+        if (left_jobs and not urgent) or led.left(True) < COST['thumb'] or DRY: covers_left += 1; continue
+        log('%s/%s: обложка' % (folder['name'], rest))
+        cover_ok = set_cover(job, files, vid, yt_accounts(job)[1], led)
+        if not cover_ok: covers_left += 1
+        items[i] = (at, folder, files, save(n, files, vid, rest, cover_ok, k, job.get('captions', [])), job)
+    # 3) субтитры: только ролики ближайшего дня выхода (и срочные), когда загружены все видео и обложки
+    pend = [items[i] for i in ups if state(items[i][3])[3] < len(items[i][4].get('captions', []))]
+    today = kyiv(now)   # «ближайший день» = ближайший день выхода после сегодняшнего (сегодняшние уже готовы со вчера)
+    day = min((kyiv(x[0]) for x in items if kyiv(x[0]) > today), default=None)
+    if day: log('Субтитры: ближайший день выхода %s%s' % (day, '' if not (left_jobs or covers_left) else ' (ждут загрузки видео/обложек)'))
+    for at, folder, files, n, job in pend:
+        vid, rest, cover_ok, k = state(n)
         caps = job.get('captions', [])
         urgent = at - now < dt.timedelta(hours=URGENT_H)
-        if not cover_ok and not DRY and led.left(True) >= COST['thumb']:
-            log('%s/%s: повтор обложки' % (folder['name'], rest))
-            cover_ok = set_cover(job, files, vid, yt_accounts(job)[1], led)
+        if not urgent and (left_jobs or covers_left or day is None or kyiv(at) > day): continue
         while k < len(caps):
             if led.left(urgent) < COST['caption']:
                 log('  %s: субтитры подождут квоту (осталось %d)' % (rest, led.left(urgent))); break
@@ -252,10 +277,7 @@ def main():
             except Exception as e:
                 if is_quota(e): led.full(); log('  квота YouTube исчерпана'); break
                 log('  ВНИМАНИЕ субтитры %s пропущены: %s' % (caps[k]['lang'], e)); k += 1
-        if DRY: continue
-        new = ('done_%s~%s.json' % (rest[:-5], vid)) if k >= len(caps) and cover_ok else '%s%d~%s~%s' % ('up' if cover_ok else 'upx', k, vid, rest)
-        if new != n: rename(files[n]['id'], new)
-        if new.startswith('done_'): log('  %s: готово' % rest)
+        save(n, files, vid, rest, cover_ok, k, caps)
     log('Итог: загружено %d, ошибок %d, ждут квоту %d, квота %d/%d' % (ok, err, wait, led.used, QUOTA))
     if err: sys.exit(1)
 
