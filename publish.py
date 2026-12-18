@@ -105,6 +105,7 @@ class Ledger:
                 if p[1] == self.day: self.file = f; self.used = int(p[2].split('.')[0])
                 elif not DRY: rename(f['id'], 'old_' + f['name'])   # вчерашний счётчик в архив
         log('Квота %s: потрачено %d из %d (резерв %d)' % (self.day, self.used, QUOTA, RESERVE))
+    def full(self): self.spend(max(0, QUOTA - self.used))
     def left(self, urgent=False): return QUOTA - self.used - (0 if urgent else RESERVE)
     def spend(self, n):
         self.used += n
@@ -155,19 +156,37 @@ def yt_upload(job, files, at, now, led):
         yt_status(vid, extra, {'privacyStatus': 'private', 'publishAt': job['at'], 'selfDeclaredMadeForKids': False,
                               'embeddable': True, 'publicStatsViewable': True, 'license': 'youtube'})
         led.spend(COST['update']); log('  отложка на', job['at'])
-    if job.get('cover'):
-        try:
-            f = files.get(job['cover'])
-            if not f: raise RuntimeError('нет файла ' + job['cover'])
-            cov = download(f['id'], RAW)
-            url = cov.get('s3url') if isinstance(cov, dict) else None
-            if not url: raise RuntimeError('нет ссылки на обложку: ' + str(cov)[:300])
-            run(C, 'YOUTUBE_UPDATE_THUMBNAIL', {'videoId': vid, 'thumbnailUrl': url}, extra)
-            led.spend(COST['thumb']); log('  обложка')
-        except Exception as e:
-            if is_quota(e): led.spend(COST['thumb'])
-            log('  ВНИМАНИЕ обложка:', e)
-    return vid
+    cover_ok = set_cover(job, files, vid, extra, led)
+    return vid, cover_ok
+
+def small_jpeg(src, limit=1_900_000):
+    """YouTube принимает обложку до 2 МБ: PNG -> JPEG, качество снижаем, пока не влезет."""
+    from PIL import Image
+    im = Image.open(src).convert('RGB')
+    if max(im.size) > 1920: im.thumbnail((1920, 1920))
+    out = WORK / (Path(src).stem + '_yt.jpg')
+    for q in (92, 85, 78, 70, 60):
+        im.save(out, 'JPEG', quality=q, optimize=True)
+        if out.stat().st_size <= limit: break
+    return out
+
+def set_cover(job, files, vid, acc, led):
+    """Обложка через thumbnails.set (proxy, двоичное тело). True, если стоит или её нет в задании."""
+    if not job.get('cover'): return True
+    try:
+        import base64
+        jpg = small_jpeg(path_of(files, job['cover']))
+        r = C._client.tools.proxy(endpoint='https://www.googleapis.com/upload/youtube/v3/thumbnails/set', method='POST',
+                                  connected_account_id=acc, user_id=ACC['user_id'],
+                                  parameters=[{'name': 'videoId', 'value': vid, 'type': 'query'},
+                                              {'name': 'uploadType', 'value': 'media', 'type': 'query'}],
+                                  binary_body={'base64': base64.b64encode(jpg.read_bytes()).decode(), 'content_type': 'image/jpeg'})
+        r = r.model_dump() if hasattr(r, 'model_dump') else dict(r)
+        if int(r.get('status') or 0) >= 300: raise RuntimeError(json.dumps(r.get('data'), ensure_ascii=False)[:500])
+        led.spend(COST['thumb']); log('  обложка (%d КБ)' % (jpg.stat().st_size // 1024)); return True
+    except Exception as e:
+        if is_quota(e): led.full()
+        log('  ВНИМАНИЕ обложка, повторю позже:', str(e)[:300]); return False
 
 def yt_caption(job, files, vid, c, led):
     acc, extra, fb = yt_accounts(job)
@@ -207,8 +226,8 @@ def main():
             log('  площадка пока не поддержана:', job.get('platform')); continue
         if DRY: continue
         try:
-            vid = yt_upload(job, files, at, now, led)
-            new = 'up0~%s~%s' % (vid, n[4:])
+            vid, cover_ok = yt_upload(job, files, at, now, led)
+            new = '%s0~%s~%s' % ('up' if cover_ok else 'upx', vid, n[4:])
             rename(files[n]['id'], new); files[new] = files[n]
             items[i] = (at, folder, files, new, job); ok += 1
         except (Quota, Exception) as e:
@@ -218,9 +237,12 @@ def main():
     # 2) субтитры по очереди от ближайших
     for at, folder, files, n, job in items:
         if not n.startswith('up') or '~' not in n: continue
-        k_s, vid, rest = n.split('~', 2); k = int(k_s[2:])
+        k_s, vid, rest = n.split('~', 2); cover_ok = not k_s.startswith('upx'); k = int(k_s.lstrip('upx'))
         caps = job.get('captions', [])
         urgent = at - now < dt.timedelta(hours=URGENT_H)
+        if not cover_ok and not DRY and led.left(True) >= COST['thumb']:
+            log('%s/%s: повтор обложки' % (folder['name'], rest))
+            cover_ok = set_cover(job, files, vid, yt_accounts(job)[1], led)
         while k < len(caps):
             if led.left(urgent) < COST['caption']:
                 log('  %s: субтитры подождут квоту (осталось %d)' % (rest, led.left(urgent))); break
@@ -228,12 +250,12 @@ def main():
             if DRY: k += 1; continue
             try: yt_caption(job, files, vid, caps[k], led); k += 1
             except Exception as e:
-                if is_quota(e): led.used = QUOTA; log('  квота YouTube исчерпана'); break
+                if is_quota(e): led.full(); log('  квота YouTube исчерпана'); break
                 log('  ВНИМАНИЕ субтитры %s пропущены: %s' % (caps[k]['lang'], e)); k += 1
         if DRY: continue
-        new = ('done_%s~%s.json' % (rest[:-5], vid)) if k >= len(caps) else 'up%d~%s~%s' % (k, vid, rest)
+        new = ('done_%s~%s.json' % (rest[:-5], vid)) if k >= len(caps) and cover_ok else '%s%d~%s~%s' % ('up' if cover_ok else 'upx', k, vid, rest)
         if new != n: rename(files[n]['id'], new)
-        if k >= len(caps): log('  %s: готово' % rest)
+        if new.startswith('done_'): log('  %s: готово' % rest)
     log('Итог: загружено %d, ошибок %d, ждут квоту %d, квота %d/%d' % (ok, err, wait, led.used, QUOTA))
     if err: sys.exit(1)
 
