@@ -1,9 +1,17 @@
-"""Публикация по расписанию: Google Drive (папка Publisher) -> Composio -> YouTube.
-Запускается GitHub Actions каждые 30 минут; ПК может быть выключен.
+"""Публикация по расписанию: Google Drive (папка Publisher) -> Composio -> YouTube. Один конвейер на все каналы.
+Запускается GitHub Actions раз в час; ПК может быть выключен.
 
 На Drive:  Publisher/queue/<выпуск>/  файлы роликов (mp4, png, srt) + задания job_*.json.
-Задание публикуется, когда наступило его время "at" (UTC). После успеха файл задания
-переименовывается в done_*.json (в нём id ролика), после ошибки в fail_*.json (в нём текст ошибки).
+YouTube (отложка):
+  1. Новое задание сразу загружается приватным с датой выхода (status.publishAt) + обложка.
+     Файл переименовывается в up0~<id>~<имя>.json (0 = сколько дорожек субтитров уже стоит).
+  2. Субтитры (дорого: 400 ед.) ставятся по очереди от ближайших по дате выхода, пока есть квота.
+     Резерв RESERVE единиц не трогаем (ежедневная аналитика ~08:00 Киев в конце квотного дня),
+     кроме случаев, когда до выхода < URGENT_H часов. Все дорожки стоят -> done_<имя>~<id>.json.
+  Если время выхода уже прошло, видео грузится сразу публичным.
+  Ошибка -> fail_*.json. Квота исчерпана -> повтор в следующий час.
+Квотный день YouTube - по Тихоокеанскому времени (сброс в 10:00 Киев). Расход считаем сами в файле
+Publisher/quota~<дата>~<единицы>.json (имя файла = счётчик).
 
 Задание (job_*.json):
 {"platform": "youtube", "account": "bytindie", "at": "2026-12-17T10:00:00Z",
@@ -11,10 +19,11 @@
  "title": "...", "description": "...", "tags": ["..."], "category_id": "20", "privacy": "public",
  "captions": [{"file": "S1 Medieval II RU.srt", "lang": "ru"}, {"file": "S1 Medieval II EN.srt", "lang": "en"}]}
 Аккаунты (account -> connected account Composio): accounts.json.
-  python publish.py           опубликовать всё, что пора
+  python publish.py           выполнить всё, что можно
   python publish.py --dry     только показать план
 """
 import os, sys, json, time, datetime as dt, tempfile, traceback
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from composio import Composio
 
@@ -67,37 +76,83 @@ def read_json(file_id):
 def rename(file_id, name):
     drive('GOOGLEDRIVE_UPDATE_FILE_PUT', {'fileId': file_id, 'name': name})
 
-def publish_youtube(job, files):
+
+QUOTA = 10000          # дневная квота проекта Google (все каналы вместе)
+RESERVE = 2000         # не трогаем: ежедневная аналитика
+URGENT_H = 3           # если до выхода меньше, субтитры ставим и из резерва
+COST = {'upload': 1, 'update': 50, 'thumb': 50, 'caption': 400}
+QUOTA_ERR = ('quotaExceeded', 'rateLimitExceeded', 'RESOURCE_EXHAUSTED', 'uploadLimitExceeded')
+
+class Quota(Exception): pass
+
+def is_quota(e): return any(k in str(e) for k in QUOTA_ERR)
+
+def yt_accounts(job):
     a = ACC['youtube'][job['account']]
-    # upload/extras: своё приложение (своя квота). 18.12 проверено: видео без аудита НЕ блокируется как приватное.
-    # fallback: общее приложение Composio, если своё упёрлось в квоту.
-    acc, extra = (a['upload'], a.get('extras', a['upload'])) if isinstance(a, dict) else (a, a)
-    fb = a.get('fallback') if isinstance(a, dict) else None
-    def path(name):
-        f = files.get(name)
-        if not f: raise RuntimeError('нет файла на Drive: ' + name)
-        return download(f['id'])
-    video = path(job['video'])
+    if isinstance(a, str): return a, a, None
+    return a['upload'], a.get('extras', a['upload']), a.get('fallback')
+
+class Ledger:
+    """Счётчик единиц квоты за квотный день (Тихоокеанское время) в имени файла на Drive."""
+    def __init__(self, root):
+        self.root = root
+        self.day = dt.datetime.now(ZoneInfo('America/Los_Angeles')).strftime('%Y-%m-%d')
+        self.file = None; self.used = 0
+        for f in ls(root):
+            p = f['name'].split('~')
+            if len(p) == 3 and p[0] == 'quota':
+                if p[1] == self.day: self.file = f; self.used = int(p[2].split('.')[0])
+                elif not DRY: rename(f['id'], 'old_' + f['name'])   # вчерашний счётчик в архив
+        log('Квота %s: потрачено %d из %d (резерв %d)' % (self.day, self.used, QUOTA, RESERVE))
+    def left(self, urgent=False): return QUOTA - self.used - (0 if urgent else RESERVE)
+    def spend(self, n):
+        self.used += n
+        if DRY: return
+        name = 'quota~%s~%d.json' % (self.day, self.used)
+        if self.file: rename(self.file['id'], name); self.file['name'] = name
+        else:
+            p = WORK / name; p.write_text('{}', encoding='utf-8')
+            d = drive('GOOGLEDRIVE_UPLOAD_FILE', {'file_to_upload': str(p), 'folder_to_upload_to': self.root})
+            self.file = {'id': d.get('id') or d.get('response_data', {}).get('id'), 'name': name}
+
+def yt_status(vid, acc, status):
+    """videos.update part=status напрямую через proxy Composio (в инструментах Composio нет publishAt)."""
+    r = C.tools.proxy(endpoint='https://www.googleapis.com/youtube/v3/videos', method='PUT', connected_account_id=acc,
+                      user_id=ACC['user_id'], parameters=[{'name': 'part', 'value': 'status', 'type': 'query'}],
+                      body={'id': vid, 'status': status})
+    r = r.model_dump() if hasattr(r, 'model_dump') else dict(r)
+    if int(r.get('status') or 0) >= 300: raise RuntimeError('videos.update: ' + json.dumps(r.get('data'), ensure_ascii=False)[:600])
+    return r.get('data') or {}
+
+def path_of(files, name):
+    f = files.get(name)
+    if not f: raise RuntimeError('нет файла на Drive: ' + name)
+    return download(f['id'])
+
+def yt_upload(job, files, at, now, led):
+    """Загрузка видео + отложка + обложка. Возвращает id ролика."""
+    acc, extra, fb = yt_accounts(job)
+    later = job.get('privacy', 'public') == 'public' and at > now + dt.timedelta(minutes=15)
+    need = COST['upload'] + COST['thumb'] + (COST['update'] if later else 0)
+    if led.left(urgent=True) < need: raise Quota('quotaExceeded (свой счётчик)')
+    video = path_of(files, job['video'])
     log('  видео скачано:', os.path.getsize(video) // 1024, 'КБ')
     up = {'title': job['title'][:100], 'description': job.get('description', '')[:5000], 'tags': job.get('tags', []),
-          'categoryId': str(job.get('category_id', '20')), 'privacyStatus': job.get('privacy', 'public'), 'videoFile': video}
+          'categoryId': str(job.get('category_id', '20')), 'videoFile': video,
+          'privacyStatus': 'private' if later else job.get('privacy', 'public')}
     try:
         d = run(C, 'YOUTUBE_MULTIPART_UPLOAD_VIDEO', up, acc)
     except RuntimeError as e:
-        if not fb or not any(k in str(e) for k in ('quotaExceeded', 'rateLimitExceeded', 'RESOURCE_EXHAUSTED')): raise
-        log('  своя квота исчерпана, гружу через запасной аккаунт')
+        if not fb or not is_quota(e): raise
+        log('  своя квота загрузок исчерпана, гружу через запасной аккаунт')
         d = run(C, 'YOUTUBE_MULTIPART_UPLOAD_VIDEO', up, fb)
+    led.spend(COST['upload'])
     vid = d.get('id') or d.get('response_data', {}).get('id') or (d.get('video') or {}).get('id')
     if not vid: raise RuntimeError('YouTube не вернул id: ' + json.dumps(d)[:500])
     log('  загружено: https://youtu.be/' + vid)
-    notes = []
-    for c in job.get('captions', []):
-        try:
-            run(C, 'YOUTUBE_UPLOAD_CAPTION_TRACK', {'videoId': vid, 'language': c['lang'],
-                                                     'name': c.get('name') or {'ru': 'Русский', 'en': 'English'}.get(c['lang'], c['lang']),
-                                                     'isDraft': False, 'file': path(c['file'])}, extra)
-            log('  субтитры', c['lang'])
-        except Exception as e: notes.append('субтитры %s: %s' % (c['lang'], e))
+    if later:
+        yt_status(vid, extra, {'privacyStatus': 'private', 'publishAt': job['at'], 'selfDeclaredMadeForKids': False})
+        led.spend(COST['update']); log('  отложка на', job['at'])
     if job.get('cover'):
         try:
             f = files.get(job['cover'])
@@ -106,44 +161,78 @@ def publish_youtube(job, files):
             url = cov.get('s3url') if isinstance(cov, dict) else None
             if not url: raise RuntimeError('нет ссылки на обложку: ' + str(cov)[:300])
             run(C, 'YOUTUBE_UPDATE_THUMBNAIL', {'videoId': vid, 'thumbnailUrl': url}, extra)
-            log('  обложка')
-        except Exception as e: notes.append('обложка: %s' % e)
-    for n in notes: log('  ВНИМАНИЕ', n)
-    return {'video_id': vid, 'url': 'https://youtu.be/' + vid, 'notes': notes}
+            led.spend(COST['thumb']); log('  обложка')
+        except Exception as e:
+            if is_quota(e): led.spend(COST['thumb'])
+            log('  ВНИМАНИЕ обложка:', e)
+    return vid
+
+def yt_caption(job, files, vid, c, led):
+    acc, extra, fb = yt_accounts(job)
+    run(C, 'YOUTUBE_UPLOAD_CAPTION_TRACK', {'videoId': vid, 'language': c['lang'],
+        'name': c.get('name') or {'ru': 'Русский', 'en': 'English'}.get(c['lang'], c['lang']),
+        'isDraft': False, 'file': path_of(files, c['file'])}, extra)
+    led.spend(COST['caption']); log('  субтитры', c['lang'])
 
 def main():
     now = dt.datetime.now(dt.timezone.utc)
     roots = find_root()
     if not roots: log('Папки %s на Drive нет, публиковать нечего' % ROOT); return
-    done = 0; errors = 0; retry = 0
+    led = Ledger(sorted(roots)[0])
     folders = []
     for root in roots:
         queue = child(root, 'queue')
         if queue: folders += ls(queue['id'], " and mimeType = 'application/vnd.google-apps.folder'")
     log('Папок Publisher на Drive: %d, выпусков в очереди: %d' % (len(roots), len(folders)))
+    items = []   # (время выхода, папка, файлы, имя файла задания, задание)
+    only = os.environ.get('ONLY_FOLDER')   # для тестов: обработать только одну папку выпуска
     for folder in folders:
+        if only and folder['name'] != only: continue
         files = {f['name']: f for f in ls(folder['id'])}
-        jobs = sorted(n for n in files if n.startswith('job_') and n.endswith('.json'))
-        for n in jobs:
-            job = read_json(files[n]['id'])
-            at = dt.datetime.fromisoformat(job['at'].replace('Z', '+00:00'))
-            if at > now: continue
-            log('%s/%s: %s (время %s)' % (folder['name'], n, job.get('title', '')[:60], job['at']))
-            if DRY: continue
-            try:
-                if job.get('platform', 'youtube') != 'youtube': raise RuntimeError('площадка пока не поддержана: ' + job['platform'])
-                res = publish_youtube(job, files)
-                rename(files[n]['id'], 'done_' + n[4:]); done += 1
-                log('  готово')
+        for n in files:
+            if n.endswith('.json') and (n.startswith('job_') or (n.startswith('up') and n.count('~') >= 2)):
+                job = read_json(files[n]['id'])
+                at = dt.datetime.fromisoformat(job['at'].replace('Z', '+00:00'))
+                items.append((at, folder, files, n, job))
+    items.sort(key=lambda x: x[0])
+    ok = err = wait = 0
+    # 1) загрузить все новые видео (дёшево), ближайшие первыми
+    for i, (at, folder, files, n, job) in enumerate(items):
+        if not n.startswith('job_'): continue
+        log('%s/%s: %s (выход %s)' % (folder['name'], n, job.get('title', '')[:60], job['at']))
+        if job.get('platform', 'youtube') != 'youtube':
+            log('  площадка пока не поддержана:', job.get('platform')); continue
+        if DRY: continue
+        try:
+            vid = yt_upload(job, files, at, now, led)
+            new = 'up0~%s~%s' % (vid, n[4:])
+            rename(files[n]['id'], new); files[new] = files[n]
+            items[i] = (at, folder, files, new, job); ok += 1
+        except (Quota, Exception) as e:
+            if isinstance(e, Quota) or is_quota(e): log('  квота исчерпана, повтор в следующий час'); wait += 1; break
+            err += 1; log('  ОШИБКА', e); traceback.print_exc(); rename(files[n]['id'], 'fail_' + n[4:])
+        time.sleep(2)
+    # 2) субтитры по очереди от ближайших
+    for at, folder, files, n, job in items:
+        if not n.startswith('up') or '~' not in n: continue
+        k_s, vid, rest = n.split('~', 2); k = int(k_s[2:])
+        caps = job.get('captions', [])
+        urgent = at - now < dt.timedelta(hours=URGENT_H)
+        while k < len(caps):
+            if led.left(urgent) < COST['caption']:
+                log('  %s: субтитры подождут квоту (осталось %d)' % (rest, led.left(urgent))); break
+            log('%s/%s: субтитры %s' % (folder['name'], rest, caps[k]['lang']))
+            if DRY: k += 1; continue
+            try: yt_caption(job, files, vid, caps[k], led); k += 1
             except Exception as e:
-                if 'quotaExceeded' in str(e) or 'rateLimitExceeded' in str(e) or 'RESOURCE_EXHAUSTED' in str(e):
-                    log('  квота YouTube исчерпана, повтор в следующий час:', str(e)[:200]); retry += 1
-                else:
-                    errors += 1; log('  ОШИБКА', e); traceback.print_exc()
-                    rename(files[n]['id'], 'fail_' + n[4:])
-            time.sleep(2)
-    log('Итог: опубликовано %d, ошибок %d, ждут квоту %d' % (done, errors, retry))
-    if errors: sys.exit(1)
+                if is_quota(e): led.used = QUOTA; log('  квота YouTube исчерпана'); break
+                log('  ВНИМАНИЕ субтитры %s пропущены: %s' % (caps[k]['lang'], e)); k += 1
+        if DRY: continue
+        new = ('done_%s~%s.json' % (rest[:-5], vid)) if k >= len(caps) else 'up%d~%s~%s' % (k, vid, rest)
+        if new != n: rename(files[n]['id'], new)
+        if k >= len(caps): log('  %s: готово' % rest)
+    log('Итог: загружено %d, ошибок %d, ждут квоту %d, квота %d/%d' % (ok, err, wait, led.used, QUOTA))
+    if err: sys.exit(1)
 
 if __name__ == '__main__':
     main()
