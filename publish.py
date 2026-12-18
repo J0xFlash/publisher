@@ -207,12 +207,19 @@ def main():
         queue = child(root, 'queue')
         if queue: folders += ls(queue['id'], " and mimeType = 'application/vnd.google-apps.folder'")
     log('Папок Publisher на Drive: %d, выпусков в очереди: %d' % (len(roots), len(folders)))
+    kyiv = lambda t: t.astimezone(ZoneInfo('Europe/Kyiv')).date()
+    release_days = set()   # дни выхода всех роликов (и готовых), чтобы понять «ближайший день»
     items = []   # (время выхода, папка, файлы, имя файла задания, задание)
     only = os.environ.get('ONLY_FOLDER')   # для тестов: обработать только одну папку выпуска
     for folder in folders:
         if only and folder['name'] != only: continue
         files = {f['name']: f for f in ls(folder['id'])}
         for n in files:
+            if n.startswith('done_') and n.endswith('.json') and '~' in n:   # уже готовые: нужна только дата выхода
+                p = n[:-5].split('~')
+                try: release_days.add(dt.date.fromisoformat(p[2]) if len(p) >= 3 else kyiv(dt.datetime.fromisoformat(read_json(files[n]['id'])['at'].replace('Z', '+00:00'))))
+                except Exception as e: log('  не понял дату', n, e)
+                continue
             if n.endswith('.json') and (n.startswith('job_') or (n.startswith('up') and n.count('~') >= 2)):
                 job = read_json(files[n]['id'])
                 at = dt.datetime.fromisoformat(job['at'].replace('Z', '+00:00'))
@@ -236,12 +243,11 @@ def main():
             if isinstance(e, Quota) or is_quota(e): log('  квота исчерпана, повтор в следующий час'); wait += 1; break
             err += 1; log('  ОШИБКА', e); traceback.print_exc(); rename(files[n]['id'], 'fail_' + n[4:])
         time.sleep(2)
-    kyiv = lambda t: t.astimezone(ZoneInfo('Europe/Kyiv')).date()
     def state(n):
         k_s, vid, rest = n.split('~', 2)
         return vid, rest, not k_s.startswith('upx'), int(k_s.lstrip('upx'))
-    def save(n, files, vid, rest, cover_ok, k, caps):
-        new = ('done_%s~%s.json' % (rest[:-5], vid)) if k >= len(caps) and cover_ok else '%s%d~%s~%s' % ('up' if cover_ok else 'upx', k, vid, rest)
+    def save(n, files, vid, rest, cover_ok, k, caps, job):
+        new = ('done_%s~%s~%s.json' % (rest[:-5], vid, kyiv(dt.datetime.fromisoformat(job['at'].replace('Z', '+00:00'))))) if k >= len(caps) and cover_ok else '%s%d~%s~%s' % ('up' if cover_ok else 'upx', k, vid, rest)
         if new != n and not DRY: rename(files[n]['id'], new)
         if new.startswith('done_'): log('  %s: готово' % rest)
         return new
@@ -258,11 +264,11 @@ def main():
         log('%s/%s: обложка' % (folder['name'], rest))
         cover_ok = set_cover(job, files, vid, yt_accounts(job)[1], led)
         if not cover_ok: covers_left += 1
-        items[i] = (at, folder, files, save(n, files, vid, rest, cover_ok, k, job.get('captions', [])), job)
+        items[i] = (at, folder, files, save(n, files, vid, rest, cover_ok, k, job.get('captions', []), job), job)
     # 3) субтитры: только ролики ближайшего дня выхода (и срочные), когда загружены все видео и обложки
-    pend = [items[i] for i in ups if state(items[i][3])[3] < len(items[i][4].get('captions', []))]
+    pend = [items[i] for i in ups if items[i][3].startswith('up') and state(items[i][3])[3] < len(items[i][4].get('captions', []))]
     today = kyiv(now)   # «ближайший день» = ближайший день выхода после сегодняшнего (сегодняшние уже готовы со вчера)
-    day = min((kyiv(x[0]) for x in items if kyiv(x[0]) > today), default=None)
+    day = min([d for d in release_days | {kyiv(x[0]) for x in items} if d > today], default=None)
     if day: log('Субтитры: ближайший день выхода %s%s' % (day, '' if not (left_jobs or covers_left) else ' (ждут загрузки видео/обложек)'))
     # Остаток сжигаем (субтитры дальше ближайшего дня, и резерв тоже) только в окне 08:30–10:00 Киев:
     # аналитика уже прошла, а в 10:00 квота всё равно обнулится. И только если новых видео/обложек не ждём.
@@ -283,7 +289,7 @@ def main():
             except Exception as e:
                 if is_quota(e): led.full(); log('  квота YouTube исчерпана'); break
                 log('  ВНИМАНИЕ субтитры %s пропущены: %s' % (caps[k]['lang'], e)); k += 1
-        save(n, files, vid, rest, cover_ok, k, caps)
+        save(n, files, vid, rest, cover_ok, k, caps, job)
     log('Итог: загружено %d, ошибок %d, ждут квоту %d, квота %d/%d' % (ok, err, wait, led.used, QUOTA))
     if err: sys.exit(1)
 
