@@ -6,7 +6,8 @@ YouTube (отложка):
   Порядок (правило Сергея 18.12): 1) все новые видео -> приватные с датой выхода (status.publishAt);
   2) когда все видео загружены -> все обложки; 3) когда загружены и обложки -> субтитры (дорого: 400 ед.)
      ТОЛЬКО к роликам ближайшего дня выхода после сегодняшнего (по Киеву), остальные ждут своих суток;
-     срочные (< URGENT_H ч до выхода) без очереди и из резерва.
+     срочные (< URGENT_H ч до выхода) без очереди и из резерва. Окно 08:30–10:00 Киев (аналитика прошла,
+     квота скоро обнулится, новых видео нет) -> остаток квоты на субтитры следующих дней.
   Файл задания: up{k}~<id>~<имя>.json (k = сколько дорожек субтитров стоит, upx = обложка ещё не стоит).
      Резерв RESERVE единиц не трогаем (ежедневная аналитика ~08:00 Киев в конце квотного дня),
      кроме случаев, когда до выхода < URGENT_H часов. Все дорожки стоят -> done_<имя>~<id>.json.
@@ -263,11 +264,16 @@ def main():
     today = kyiv(now)   # «ближайший день» = ближайший день выхода после сегодняшнего (сегодняшние уже готовы со вчера)
     day = min((kyiv(x[0]) for x in items if kyiv(x[0]) > today), default=None)
     if day: log('Субтитры: ближайший день выхода %s%s' % (day, '' if not (left_jobs or covers_left) else ' (ждут загрузки видео/обложек)'))
+    # Остаток сжигаем (субтитры дальше ближайшего дня, и резерв тоже) только в окне 08:30–10:00 Киев:
+    # аналитика уже прошла, а в 10:00 квота всё равно обнулится. И только если новых видео/обложек не ждём.
+    kt = now.astimezone(ZoneInfo('Europe/Kyiv')).time()
+    burn = dt.time(8, 30) <= kt < dt.time(10, 0) and not left_jobs and not covers_left
+    if burn: log('Окно 08:30–10:00: аналитика прошла, остаток квоты тратим на субтитры дальше по очереди')
     for at, folder, files, n, job in pend:
         vid, rest, cover_ok, k = state(n)
         caps = job.get('captions', [])
-        urgent = at - now < dt.timedelta(hours=URGENT_H)
-        if not urgent and (left_jobs or covers_left or day is None or kyiv(at) > day): continue
+        urgent = (at - now < dt.timedelta(hours=URGENT_H)) or burn
+        if not urgent and (left_jobs or covers_left or day is None or kyiv(at) > day): continue   # burn => urgent
         while k < len(caps):
             if led.left(urgent) < COST['caption']:
                 log('  %s: субтитры подождут квоту (осталось %d)' % (rest, led.left(urgent))); break
