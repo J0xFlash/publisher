@@ -69,18 +69,24 @@ def rename(file_id, name):
 
 def publish_youtube(job, files):
     a = ACC['youtube'][job['account']]
-    # upload: проверенное приложение Composio (иначе YouTube оставляет видео приватным навсегда);
-    # extras: своё приложение (своя квота) для субтитров и обложки.
+    # upload/extras: своё приложение (своя квота). 18.12 проверено: видео без аудита НЕ блокируется как приватное.
+    # fallback: общее приложение Composio, если своё упёрлось в квоту.
     acc, extra = (a['upload'], a.get('extras', a['upload'])) if isinstance(a, dict) else (a, a)
+    fb = a.get('fallback') if isinstance(a, dict) else None
     def path(name):
         f = files.get(name)
         if not f: raise RuntimeError('нет файла на Drive: ' + name)
         return download(f['id'])
     video = path(job['video'])
     log('  видео скачано:', os.path.getsize(video) // 1024, 'КБ')
-    d = run(C, 'YOUTUBE_MULTIPART_UPLOAD_VIDEO', {
-        'title': job['title'][:100], 'description': job.get('description', '')[:5000], 'tags': job.get('tags', []),
-        'categoryId': str(job.get('category_id', '20')), 'privacyStatus': job.get('privacy', 'public'), 'videoFile': video}, acc)
+    up = {'title': job['title'][:100], 'description': job.get('description', '')[:5000], 'tags': job.get('tags', []),
+          'categoryId': str(job.get('category_id', '20')), 'privacyStatus': job.get('privacy', 'public'), 'videoFile': video}
+    try:
+        d = run(C, 'YOUTUBE_MULTIPART_UPLOAD_VIDEO', up, acc)
+    except RuntimeError as e:
+        if not fb or not any(k in str(e) for k in ('quotaExceeded', 'rateLimitExceeded', 'RESOURCE_EXHAUSTED')): raise
+        log('  своя квота исчерпана, гружу через запасной аккаунт')
+        d = run(C, 'YOUTUBE_MULTIPART_UPLOAD_VIDEO', up, fb)
     vid = d.get('id') or d.get('response_data', {}).get('id') or (d.get('video') or {}).get('id')
     if not vid: raise RuntimeError('YouTube не вернул id: ' + json.dumps(d)[:500])
     log('  загружено: https://youtu.be/' + vid)
