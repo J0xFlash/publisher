@@ -6,8 +6,8 @@ YouTube (отложка):
   Порядок (правило Сергея 18.12): 1) все новые видео -> приватные с датой выхода (status.publishAt);
   2) когда все видео загружены -> все обложки; 3) когда загружены и обложки -> субтитры (дорого: 400 ед.)
      ТОЛЬКО к роликам ближайшего дня выхода после сегодняшнего (по Киеву), остальные ждут своих суток;
-     срочные (< URGENT_H ч до выхода) без очереди и из резерва. Окно 08:30–10:00 Киев (аналитика прошла,
-     квота скоро обнулится, новых видео нет) -> остаток квоты на субтитры следующих дней.
+     срочные (< URGENT_H ч до выхода) без очереди и из резерва. Окно 09:00–10:00 Киев (аналитика прошла,
+     квота скоро обнулится) -> весь остаток квоты на субтитры следующих дней; видео и обложки ждут 10:15.
   Файл задания: up{k}~<id>~<имя>.json (k = сколько дорожек субтитров стоит, upx = обложка ещё не стоит).
      Резерв RESERVE единиц не трогаем (ежедневная аналитика ~08:00 Киев в конце квотного дня),
      кроме случаев, когда до выхода < URGENT_H часов. Все дорожки стоят -> done_<имя>~<id>.json.
@@ -226,9 +226,13 @@ def main():
                 items.append((at, folder, files, n, job))
     items.sort(key=lambda x: x[0])
     ok = err = wait = 0
+    # Окно 09:00–10:00 Киев (правило Сергея 18.12): аналитика в 8:00 прошла, в 10:00 квота обнулится ->
+    # весь остаток квоты на субтитры по очереди; видео и обложки ждут свежей квоты (запуск 10:15).
+    kt = now.astimezone(ZoneInfo('Europe/Kyiv')).time()
+    burn = dt.time(9, 0) <= kt < dt.time(10, 0) or os.environ.get('BURN') == '1'
     # 1) загрузить все новые видео (дёшево), ближайшие первыми
     for i, (at, folder, files, n, job) in enumerate(items):
-        if not n.startswith('job_'): continue
+        if not n.startswith('job_') or burn: continue
         if ok >= MAX_UPLOADS: log('  остальные видео загружу в следующий час'); break
         log('%s/%s: %s (выход %s)' % (folder['name'], n, job.get('title', '')[:60], job['at']))
         if job.get('platform', 'youtube') != 'youtube':
@@ -260,7 +264,7 @@ def main():
         vid, rest, cover_ok, k = state(n)
         if cover_ok: continue
         urgent = at - now < dt.timedelta(hours=URGENT_H)
-        if (left_jobs and not urgent) or led.left(True) < COST['thumb'] or DRY: covers_left += 1; continue
+        if (left_jobs and not urgent) or (burn and not urgent) or led.left(True) < COST['thumb'] or DRY: covers_left += 1; continue
         log('%s/%s: обложка' % (folder['name'], rest))
         cover_ok = set_cover(job, files, vid, yt_accounts(job)[1], led)
         if not cover_ok: covers_left += 1
@@ -272,9 +276,7 @@ def main():
     if day: log('Субтитры: ближайший день выхода %s%s' % (day, '' if not (left_jobs or covers_left) else ' (ждут загрузки видео/обложек)'))
     # Остаток сжигаем (субтитры дальше ближайшего дня, и резерв тоже) только в окне 08:30–10:00 Киев:
     # аналитика уже прошла, а в 10:00 квота всё равно обнулится. И только если новых видео/обложек не ждём.
-    kt = now.astimezone(ZoneInfo('Europe/Kyiv')).time()
-    burn = dt.time(8, 30) <= kt < dt.time(10, 0) and not left_jobs and not covers_left
-    if burn: log('Окно 08:30–10:00: аналитика прошла, остаток квоты тратим на субтитры дальше по очереди')
+    if burn: log('Окно 09:00–10:00: аналитика прошла, остаток квоты тратим на субтитры дальше по очереди')
     for at, folder, files, n, job in pend:
         vid, rest, cover_ok, k = state(n)
         caps = job.get('captions', [])
