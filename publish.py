@@ -32,7 +32,7 @@ from composio import Composio
 
 DRY = '--dry' in sys.argv
 ROOT = 'Publisher'
-VER = {'youtube': '20261211_00', 'googledrive': '20261208_00'}
+VER = {'youtube': '20261211_00', 'googledrive': '20261208_00', 'instagram': '20261211_00'}
 ACC = json.load(open(Path(__file__).with_name('accounts.json'), encoding='utf-8'))
 WORK = Path(tempfile.mkdtemp(prefix='pub_'))
 
