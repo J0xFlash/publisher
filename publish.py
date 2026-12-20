@@ -1,4 +1,4 @@
-"""Публикация по расписанию: Google Drive (папка Publisher) -> Composio -> YouTube. Один конвейер на все каналы.
+"""Публикация по расписанию: Google Drive (папка Publisher) -> Composio -> YouTube и Instagram (Reels). Один конвейер на все каналы.
 Запускается GitHub Actions раз в час; ПК может быть выключен.
 
 На Drive:  Publisher/queue/<выпуск>/  файлы роликов (mp4, png, srt) + задания job_*.json.
@@ -197,6 +197,61 @@ def yt_caption(job, files, vid, c, led):
         'isDraft': False, 'file': path_of(files, c['file'])}, extra)
     led.spend(COST['caption']); log('  субтитры', c['lang'])
 
+
+# ---------- Instagram (Reels) ----------
+# У Instagram API нет отложки: публикуем, когда наступило время выхода (запуск publish около слотов).
+# Задание: {"platform": "instagram", "account": "pomorin", "at": "...Z", "video": "S02.mp4", "cover": "S02 обложка.png",
+#           "caption": "текст с хештегами", "share_to_feed": true}
+# Аккаунт: accounts.json -> "instagram": {"pomorin": {"ca": "ca_...", "ig_user_id": "..."}} (ig_user_id найдём сами).
+IG_EARLY = dt.timedelta(minutes=15)   # публикуем не раньше чем за 15 мин до времени выхода
+
+def ig_account(job):
+    a = ACC['instagram'][job['account']]
+    if isinstance(a, str): a = {'ca': a}
+    if not a.get('ig_user_id'):
+        d = run(C, 'INSTAGRAM_GET_USER_INFO', {'fields': 'id,username'}, a['ca'])
+        d = d.get('response_data', d)
+        a['ig_user_id'] = str(d.get('id')); log('  Instagram:', d.get('username'), a['ig_user_id'])
+    return a
+
+def ig_publish(job, files):
+    a = ig_account(job)
+    args = {'ig_user_id': a['ig_user_id'], 'media_type': 'REELS', 'caption': job.get('caption', '')[:2200],
+            'share_to_feed': job.get('share_to_feed', True), 'video_file': path_of(files, job['video'])}
+    if job.get('cover'):
+        try:
+            cov = download(files[job['cover']]['id'], RAW)
+            url = cov.get('s3url') if isinstance(cov, dict) else None
+            if url: args['cover_url'] = url
+            else: log('  ВНИМАНИЕ: нет публичной ссылки на обложку, Instagram возьмёт кадр')
+        except Exception as e: log('  ВНИМАНИЕ обложка Instagram:', str(e)[:200])
+    d = run(C, 'INSTAGRAM_POST_IG_USER_MEDIA', args, a['ca'])
+    d = d.get('response_data', d)
+    cid = d.get('id') or d.get('creation_id')
+    if not cid: raise RuntimeError('Instagram не вернул контейнер: ' + json.dumps(d, ensure_ascii=False)[:400])
+    log('  контейнер', cid)
+    p = run(C, 'INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH', {'ig_user_id': a['ig_user_id'], 'creation_id': cid,
+            'max_wait_seconds': 600, 'poll_interval_seconds': 10}, a['ca'])
+    p = p.get('response_data', p)
+    mid = p.get('id')
+    if not mid: raise RuntimeError('Instagram не опубликовал: ' + json.dumps(p, ensure_ascii=False)[:400])
+    log('  опубликовано в Instagram, media', mid)
+    return str(mid)
+
+def instagram_pass(items, now):
+    ok = err = 0
+    for at, folder, files, n, job in items:
+        if job.get('platform') != 'instagram' or not n.startswith('job_'): continue
+        if at - now > IG_EARLY: continue
+        log('%s/%s: Instagram (выход %s)' % (folder['name'], n, job['at']))
+        if DRY: continue
+        try:
+            mid = ig_publish(job, files)
+            rename(files[n]['id'], 'done_%s~ig%s~%s.json' % (n[4:-5], mid, at.astimezone(ZoneInfo('Europe/Kyiv')).date())); ok += 1
+        except Exception as e:
+            err += 1; log('  ОШИБКА', e); traceback.print_exc(); rename(files[n]['id'], 'fail_' + n[4:])
+    return ok, err
+
 def main():
     now = dt.datetime.now(dt.timezone.utc)
     roots = find_root()
@@ -225,6 +280,8 @@ def main():
                 at = dt.datetime.fromisoformat(job['at'].replace('Z', '+00:00'))
                 items.append((at, folder, files, n, job))
     items.sort(key=lambda x: x[0])
+    ig_ok, ig_err = instagram_pass(items, now) if 'instagram' in ACC else (0, 0)
+    items = [x for x in items if x[4].get('platform', 'youtube') == 'youtube']
     ok = err = wait = 0
     # Окно 09:00–10:00 Киев (правило Сергея 18.12): аналитика в 8:00 прошла, в 10:00 квота обнулится ->
     # весь остаток квоты на субтитры по очереди; видео и обложки ждут свежей квоты (запуск 10:15).
@@ -293,7 +350,8 @@ def main():
                 log('  ВНИМАНИЕ субтитры %s пропущены: %s' % (caps[k]['lang'], e)); k += 1
         save(n, files, vid, rest, cover_ok, k, caps, job)
     log('Итог: загружено %d, ошибок %d, ждут квоту %d, квота %d/%d' % (ok, err, wait, led.used, QUOTA))
-    if err: sys.exit(1)
+    if ig_ok or ig_err: log('Instagram: опубликовано %d, ошибок %d' % (ig_ok, ig_err))
+    if err or ig_err: sys.exit(1)
 
 if __name__ == '__main__':
     main()

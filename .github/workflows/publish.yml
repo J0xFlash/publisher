@@ -6,6 +6,8 @@ on:
     # Время выхода от запусков не зависит: дату ставит YouTube (publishAt). Новые выпуски можно запускать вручную.
     - cron: '15 7 * * *'
     - cron: '15 8,13,19 * * *'
+    # Instagram без отложки в API: публикуем у слотов 07:00 и 17:00 Киев (запуск за 10 мин, GitHub может опоздать)
+    - cron: '50 4,14 * * *'
   workflow_dispatch:
     inputs:
       dry: {description: 'Только показать план', type: boolean, default: false}
