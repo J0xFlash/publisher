@@ -1,5 +1,11 @@
 name: discover
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      tk: {description: 'toolkits через запятую (пусто = youtube, googledrive)', default: ''}
+      full: {description: 'полные схемы инструментов через запятую', default: ''}
+      connect: {description: 'toolkit для подключения аккаунта (youtube, instagram); пусто = только разведка', default: ''}
+      auth: {description: 'auth config id для подключения', default: ''}
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -8,6 +14,10 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - run: pip install -q -r requirements.txt
-      - run: python discover.py
+      - run: if [ -n "$CONNECT" ]; then TK="$CONNECT" python connect.py; else python discover.py; fi
         env:
           COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          TK: ${{ inputs.tk }}
+          FULL: ${{ inputs.full }}
+          CONNECT: ${{ inputs.connect }}
+          AUTH: ${{ inputs.auth }}
