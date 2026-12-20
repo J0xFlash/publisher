@@ -1,16 +1,15 @@
-"""Разовая правка 18.12: обложки S1-S7 выпуска 123 не встали (больше 2 МБ). Помечаем задания как 'обложка ждёт' (upx),
-publish.py сам поставит их сжатыми в следующий запуск."""
-import publish as P
-q = P.child(sorted(P.find_root())[0], 'queue')
-for root in P.find_root():
-    qq = P.child(root, 'queue')
-    f = qq and P.child(qq['id'], 'bytindie_123')
-    if not f: continue
-    for x in P.ls(f['id']):
-        n = x['name']
-        if n.startswith('done_S') and '~' in n and n.split('~')[0][5:] in ('S1', 'S2', 'S3', 'S4', 'S5', 'S6'):
-            stem, vid = n[5:-5].split('~'); new = 'upx2~%s~%s.json' % (vid, stem)
-        elif n.startswith('up') and not n.startswith('upx') and n.endswith('~S7.json'):
-            new = 'upx' + n[2:]
-        else: continue
-        P.rename(x['id'], new); print(n, '->', new)
+"""Проверка выхода по отложке: статус, субтитры, обложка."""
+import os, json
+from composio import Composio
+ACC = json.load(open('accounts.json')); acc = ACC['youtube']['bytindie']['extras']
+C = Composio(api_key=os.environ['COMPOSIO_API_KEY'], toolkit_versions={'youtube': '20261211_00'})
+ids = os.environ.get('VIDS', 'TWxpplardQg,12zO2tnMTmA,dGVp1Ph9DyI,JWf1dfhN808').split(',')
+r = C.tools.execute('YOUTUBE_GET_VIDEO_DETAILS_BATCH', {'id': ids, 'parts': ['status', 'snippet', 'contentDetails']}, connected_account_id=acc, user_id=ACC['user_id'])
+r = r if isinstance(r, dict) else r.model_dump()
+for it in (r.get('data') or {}).get('items', []):
+    print('VIDEO', it['id'], it['status'].get('privacyStatus'), it['status'].get('publishAt'), 'caption=', it.get('contentDetails', {}).get('caption'),
+          'thumb=', sorted((it['snippet'].get('thumbnails') or {}).keys()), it['snippet']['thumbnails'].get('maxres', it['snippet']['thumbnails'].get('high', {})).get('url'), flush=True)
+for v in ids[:2]:
+    c = C.tools.execute('YOUTUBE_LIST_CAPTION_TRACK', {'video_id': v, 'part': 'snippet'}, connected_account_id=acc, user_id=ACC['user_id'])
+    c = c if isinstance(c, dict) else c.model_dump()
+    print('CAPS', v, [(x['snippet']['language'], x['snippet'].get('status')) for x in (c.get('data') or {}).get('items', [])], flush=True)
