@@ -240,6 +240,10 @@ def ig_publish(job, files):
 
 def instagram_pass(items, now):
     ok = err = 0
+    if DRY:   # проверка подключений Instagram: аккаунт отвечает и известен ig_user_id
+        for name in ACC['instagram']:
+            try: ig_account({'account': name})
+            except Exception as e: err += 1; log('  Instagram %s: ОШИБКА подключения' % name, e)
     for at, folder, files, n, job in items:
         if job.get('platform') != 'instagram' or not n.startswith('job_'): continue
         if at - now > IG_EARLY: continue
