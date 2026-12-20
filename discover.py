@@ -11,7 +11,9 @@ for a in c.connected_accounts.list().items:
     tk = d.get('toolkit') or {}
     print('-', d.get('id'), (tk.get('slug') if isinstance(tk, dict) else tk), d.get('status'), 'user:', d.get('user_id'))
 
+TK = os.environ.get('TK')
 want = {'youtube': None, 'googledrive': ['UPLOAD', 'DOWNLOAD', 'FIND', 'LIST', 'FOLDER', 'MOVE', 'RENAME', 'UPDATE', 'DELETE', 'TRASH', 'GET']}
+if TK: want = {t: None for t in TK.split(',')}
 for tk, keys in want.items():
     print('\n## Toolkit', tk)
     for t in c.tools.get_raw_composio_tools(toolkits=[tk], limit=300):
@@ -22,7 +24,8 @@ for tk, keys in want.items():
         args = ', '.join(('*' if k in req else '') + k + ':' + str(v.get('type', v.get('$ref', v.get('anyOf', '?'))))[:40] for k, v in p.items())
         print('-', t.slug, '|', (t.version if hasattr(t, 'version') else ''), '|', args)
 
-for slug in ['YOUTUBE_MULTIPART_UPLOAD_VIDEO', 'YOUTUBE_UPLOAD_VIDEO', 'GOOGLEDRIVE_DOWNLOAD_FILE', 'GOOGLEDRIVE_UPLOAD_FILE']:
+FULL = os.environ.get('FULL') or 'YOUTUBE_MULTIPART_UPLOAD_VIDEO,YOUTUBE_UPLOAD_VIDEO,GOOGLEDRIVE_DOWNLOAD_FILE,GOOGLEDRIVE_UPLOAD_FILE'
+for slug in FULL.split(','):
     try:
         t = c.tools.get_raw_composio_tool_by_slug(slug)
         print('\n## FULL', slug, getattr(t, 'version', ''))

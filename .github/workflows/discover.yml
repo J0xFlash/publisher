@@ -1,5 +1,9 @@
 name: discover
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      tk: {description: 'toolkits через запятую (пусто = youtube, googledrive)', default: ''}
+      full: {description: 'полные схемы инструментов через запятую', default: ''}
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -11,3 +15,5 @@ jobs:
       - run: python discover.py
         env:
           COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          TK: ${{ inputs.tk }}
+          FULL: ${{ inputs.full }}
