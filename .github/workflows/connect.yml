@@ -1,0 +1,19 @@
+name: connect
+on:
+  workflow_dispatch:
+    inputs:
+      tk: {description: 'toolkit (youtube, instagram)', required: true}
+      auth: {description: 'auth config id (пусто = существующий или новый managed)', default: ''}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q -r requirements.txt
+      - run: python connect.py
+        env:
+          COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          TK: ${{ inputs.tk }}
+          AUTH: ${{ inputs.auth }}
