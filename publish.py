@@ -285,6 +285,10 @@ def main():
                 items.append((at, folder, files, n, job))
     items.sort(key=lambda x: x[0])
     ig_ok, ig_err = instagram_pass(items, now) if 'instagram' in ACC else (0, 0)
+    if os.environ.get('IG_ONLY') == '1':   # частые запуски у слотов: только Instagram, квоту YouTube не трогаем
+        log('Только Instagram: опубликовано %d, ошибок %d' % (ig_ok, ig_err))
+        if ig_err: sys.exit(1)
+        return
     items = [x for x in items if x[4].get('platform', 'youtube') == 'youtube']
     ok = err = wait = 0
     # Окно 09:00–10:00 Киев (правило Сергея 18.12): аналитика в 8:00 прошла, в 10:00 квота обнулится ->

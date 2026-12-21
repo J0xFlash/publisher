@@ -6,11 +6,14 @@ on:
     # Время выхода от запусков не зависит: дату ставит YouTube (publishAt). Новые выпуски можно запускать вручную.
     - cron: '15 7 * * *'
     - cron: '15 8,13,19 * * *'
-    # Instagram без отложки в API: публикуем у слотов 07:00 и 17:00 Киев (запуск за 10 мин, GitHub может опоздать)
-    - cron: '50 4,14 * * *'
+    # Instagram без отложки в API: только Instagram (IG_ONLY), у слотов 07:00, 12:00, 17:00, 18:00 Киев:
+    # за 10 мин до слота и повторы через 5 и 25 мин (GitHub пропускает и опаздывает с cron). Квоту YouTube не тратят.
+    - cron: '50 4,9,14,15 * * *'
+    - cron: '5,25 5,10,15,16 * * *'
   workflow_dispatch:
     inputs:
       dry: {description: 'Только показать план', type: boolean, default: false}
+      ig_only: {description: 'Только Instagram', type: boolean, default: false}
 concurrency: {group: publish, cancel-in-progress: false}
 jobs:
   run:
@@ -24,3 +27,4 @@ jobs:
       - run: python publish.py ${{ inputs.dry && '--dry' || '' }}
         env:
           COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          IG_ONLY: ${{ (inputs.ig_only || (github.event_name == 'schedule' && github.event.schedule != '15 7 * * *' && github.event.schedule != '15 8,13,19 * * *')) && '1' || '0' }}
