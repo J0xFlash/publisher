@@ -231,7 +231,7 @@ def ig_publish(job, files):
     if not cid: raise RuntimeError('Instagram не вернул контейнер: ' + json.dumps(d, ensure_ascii=False)[:400])
     log('  контейнер', cid)
     p = run(C, 'INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH', {'ig_user_id': a['ig_user_id'], 'creation_id': cid,
-            'max_wait_seconds': 600, 'poll_interval_seconds': 10}, a['ca'])
+            'max_wait_seconds': 300, 'poll_interval_seconds': 10}, a['ca'])
     p = p.get('response_data', p)
     mid = p.get('id')
     if not mid: raise RuntimeError('Instagram не опубликовал: ' + json.dumps(p, ensure_ascii=False)[:400])
