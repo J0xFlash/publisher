@@ -230,10 +230,17 @@ def ig_publish(job, files):
     cid = d.get('id') or d.get('creation_id')
     if not cid: raise RuntimeError('Instagram не вернул контейнер: ' + json.dumps(d, ensure_ascii=False)[:400])
     log('  контейнер', cid)
-    p = run(C, 'INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH', {'ig_user_id': a['ig_user_id'], 'creation_id': cid,
-            'max_wait_seconds': 600, 'poll_interval_seconds': 10}, a['ca'])
-    p = p.get('response_data', p)
-    mid = p.get('id')
+    mid = None
+    for attempt in range(3):   # Composio ждёт обработку не дольше 300 с; длинное видео может не успеть
+        try:
+            p = run(C, 'INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH', {'ig_user_id': a['ig_user_id'], 'creation_id': cid,
+                    'max_wait_seconds': 300, 'poll_interval_seconds': 10}, a['ca'])
+        except Exception as e:
+            if attempt == 2: raise
+            log('  контейнер ещё не готов, жду:', str(e)[:200]); time.sleep(30); continue
+        p = p.get('response_data', p)
+        mid = p.get('id')
+        if mid: break
     if not mid: raise RuntimeError('Instagram не опубликовал: ' + json.dumps(p, ensure_ascii=False)[:400])
     log('  опубликовано в Instagram, media', mid)
     return str(mid)
@@ -245,15 +252,17 @@ def instagram_pass(items, now):
             try: ig_account({'account': name})
             except Exception as e: err += 1; log('  Instagram %s: ОШИБКА подключения' % name, e)
     for at, folder, files, n, job in items:
-        if job.get('platform') != 'instagram' or not n.startswith('job_'): continue
+        retry = n.startswith('fail_') and os.environ.get('IG_RETRY_FAILED') == '1'
+        if job.get('platform') != 'instagram' or not (n.startswith('job_') or retry): continue
         if at - now > IG_EARLY: continue
         log('%s/%s: Instagram (выход %s)' % (folder['name'], n, job['at']))
         if DRY: continue
         try:
             mid = ig_publish(job, files)
-            rename(files[n]['id'], 'done_%s~ig%s~%s.json' % (n[4:-5], mid, at.astimezone(ZoneInfo('Europe/Kyiv')).date())); ok += 1
+            base = n.split('_', 1)[1][:-5]
+            rename(files[n]['id'], 'done_%s~ig%s~%s.json' % (base, mid, at.astimezone(ZoneInfo('Europe/Kyiv')).date())); ok += 1
         except Exception as e:
-            err += 1; log('  ОШИБКА', e); traceback.print_exc(); rename(files[n]['id'], 'fail_' + n[4:])
+            err += 1; log('  ОШИБКА', e); traceback.print_exc(); rename(files[n]['id'], 'fail_' + n.split('_', 1)[1]) if not n.startswith('fail_') else None
     return ok, err
 
 def main():
@@ -279,7 +288,7 @@ def main():
                 try: release_days.add(dt.date.fromisoformat(p[2]) if len(p) >= 3 else kyiv(dt.datetime.fromisoformat(read_json(files[n]['id'])['at'].replace('Z', '+00:00'))))
                 except Exception as e: log('  не понял дату', n, e)
                 continue
-            if n.endswith('.json') and (n.startswith('job_') or (n.startswith('up') and n.count('~') >= 2)):
+            if n.endswith('.json') and (n.startswith('job_') or (n.startswith('fail_instagram') and os.environ.get('IG_RETRY_FAILED') == '1') or (n.startswith('up') and n.count('~') >= 2)):
                 job = read_json(files[n]['id'])
                 at = dt.datetime.fromisoformat(job['at'].replace('Z', '+00:00'))
                 items.append((at, folder, files, n, job))
@@ -310,7 +319,7 @@ def main():
             items[i] = (at, folder, files, new, job); ok += 1
         except (Quota, Exception) as e:
             if isinstance(e, Quota) or is_quota(e): log('  квота исчерпана, повтор в следующий час'); wait += 1; break
-            err += 1; log('  ОШИБКА', e); traceback.print_exc(); rename(files[n]['id'], 'fail_' + n[4:])
+            err += 1; log('  ОШИБКА', e); traceback.print_exc(); rename(files[n]['id'], 'fail_' + n.split('_', 1)[1]) if not n.startswith('fail_') else None
         time.sleep(2)
     def state(n):
         k_s, vid, rest = n.split('~', 2)

@@ -14,6 +14,7 @@ on:
     inputs:
       dry: {description: 'Только показать план', type: boolean, default: false}
       ig_only: {description: 'Только Instagram', type: boolean, default: false}
+      ig_retry: {description: 'Повторить упавшие Instagram (fail_)', type: boolean, default: false}
 concurrency: {group: publish, cancel-in-progress: false}
 jobs:
   run:
@@ -27,4 +28,5 @@ jobs:
       - run: python publish.py ${{ inputs.dry && '--dry' || '' }}
         env:
           COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          IG_RETRY_FAILED: ${{ inputs.ig_retry && '1' || '0' }}
           IG_ONLY: ${{ (inputs.ig_only || (github.event_name == 'schedule' && github.event.schedule != '15 7 * * *' && github.event.schedule != '15 8,13,19 * * *')) && '1' || '0' }}
