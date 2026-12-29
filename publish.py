@@ -245,24 +245,56 @@ def ig_publish(job, files):
     log('  опубликовано в Instagram, media', mid)
     return str(mid)
 
+IG_LATE = dt.timedelta(hours=2)   # опоздали сильнее: не публикуем задним числом, решает человек
+IG_TRIES = 3
+
+def ig_already(job, a, at):
+    """id публикации с такой же подписью, вышедшей около этого слота. None = точно нет. Сбой проверки = исключение."""
+    r = C.tools.proxy(endpoint='https://graph.instagram.com/v23.0/%s/media' % a['ig_user_id'], method='GET',
+                      connected_account_id=a['ca'], user_id=ACC['user_id'],
+                      parameters=[{'name': 'fields', 'value': 'id,caption,timestamp', 'type': 'query'}, {'name': 'limit', 'value': '15', 'type': 'query'}])
+    r = r.model_dump() if hasattr(r, 'model_dump') else dict(r)
+    d = r.get('data')
+    if int(r.get('status') or 0) >= 300 or not isinstance(d, dict) or 'data' not in d: raise RuntimeError('не смог проверить ленту Instagram: %s' % str(d)[:300])
+    norm = lambda t: ' '.join((t or '').split())
+    for m in d['data']:
+        when = dt.datetime.strptime(m['timestamp'], '%Y-%m-%dT%H:%M:%S%z')
+        if norm(m.get('caption')) == norm(job.get('caption', '')[:2200]) and when > at - dt.timedelta(hours=1): return str(m['id'])
+    return None
+
 def instagram_pass(items, now):
+    """job_ -> igtry1~ (ставим ДО публикации) -> done_ или, если сбой, igtry2~... -> fail_. Перед каждой попыткой смотрим ленту."""
     ok = err = 0
     if DRY:   # проверка подключений Instagram: аккаунт отвечает и известен ig_user_id
         for name in ACC['instagram']:
-            try: ig_account({'account': name})
+            try:
+                a = ig_account({'account': name})
+                ig_already({'caption': ''}, a, now + dt.timedelta(days=1))   # лента читается: иначе повтор после сбоя не защищён от дубля
+                log('  Instagram %s: подключение и лента OK' % name)
             except Exception as e: err += 1; log('  Instagram %s: ОШИБКА подключения' % name, e)
     for at, folder, files, n, job in items:
-        retry = n.startswith('fail_') and os.environ.get('IG_RETRY_FAILED') == '1'
-        if job.get('platform') != 'instagram' or not (n.startswith('job_') or retry): continue
+        manual = n.startswith('fail_') and os.environ.get('IG_RETRY_FAILED') == '1'
+        if job.get('platform') != 'instagram' or not (n.startswith(('job_', 'igtry')) or manual): continue
         if at - now > IG_EARLY: continue
-        log('%s/%s: Instagram (выход %s)' % (folder['name'], n, job['at']))
+        fid = files[n]['id']
+        tries = int(n[5:].split('~')[0]) if n.startswith('igtry') else 0
+        base = (n.split('~', 1)[1] if tries else n.split('_', 1)[1])[:-5]
+        log('%s/%s: Instagram (выход %s, попыток было %d)' % (folder['name'], n, job['at'], tries))
         if DRY: continue
+        done = lambda mid: rename(fid, 'done_%s~ig%s~%s.json' % (base, mid, at.astimezone(ZoneInfo('Europe/Kyiv')).date()))
         try:
-            mid = ig_publish(job, files)
-            base = n.split('_', 1)[1][:-5]
-            rename(files[n]['id'], 'done_%s~ig%s~%s.json' % (base, mid, at.astimezone(ZoneInfo('Europe/Kyiv')).date())); ok += 1
+            try: mid = ig_already(job, ig_account(job), at)   # и перед первой попыткой: ролик мог выйти другим путём (Business Suite)
+            except Exception as e:
+                if tries or manual: raise   # повтор без проверки ленты = риск дубля
+                log('  лента не прочиталась, первая попытка идёт без сверки:', str(e)[:200]); mid = None
+            if mid: log('  уже вышло, media', mid); done(mid); ok += 1; continue
+            if not manual and (tries >= IG_TRIES or now - at > IG_LATE):
+                log('  ОШИБКА: %s, публиковать не буду' % ('попытки кончились' if tries >= IG_TRIES else 'слот пропущен больше чем на 2 часа'))
+                rename(fid, 'fail_%s.json' % base); err += 1; continue
+            rename(fid, 'igtry%d~%s.json' % (tries + 1, base))
+            done(ig_publish(job, files)); ok += 1
         except Exception as e:
-            err += 1; log('  ОШИБКА', e); traceback.print_exc(); rename(files[n]['id'], 'fail_' + n.split('_', 1)[1]) if not n.startswith('fail_') else None
+            err += 1; log('  ОШИБКА, повтор при следующем запуске:', e); traceback.print_exc()
     return ok, err
 
 def main():
@@ -288,7 +320,7 @@ def main():
                 try: release_days.add(dt.date.fromisoformat(p[2]) if len(p) >= 3 else kyiv(dt.datetime.fromisoformat(read_json(files[n]['id'])['at'].replace('Z', '+00:00'))))
                 except Exception as e: log('  не понял дату', n, e)
                 continue
-            if n.endswith('.json') and (n.startswith('job_') or (n.startswith('fail_instagram') and os.environ.get('IG_RETRY_FAILED') == '1') or (n.startswith('up') and n.count('~') >= 2)):
+            if n.endswith('.json') and (n.startswith(('job_', 'igtry')) or (n.startswith('fail_instagram') and os.environ.get('IG_RETRY_FAILED') == '1') or (n.startswith('up') and n.count('~') >= 2)):
                 job = read_json(files[n]['id'])
                 at = dt.datetime.fromisoformat(job['at'].replace('Z', '+00:00'))
                 items.append((at, folder, files, n, job))
