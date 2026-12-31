@@ -72,6 +72,11 @@ def download(file_id, client=None):
     d = drive('GOOGLEDRIVE_DOWNLOAD_FILE', {'fileId': file_id}, client)
     return d.get('downloaded_file_content') or d.get('file') or d
 
+def s3url(file_id):
+    d = download(file_id, RAW); u = d.get('s3url') if isinstance(d, dict) else None
+    if not u: raise RuntimeError('нет публичной ссылки на видео')
+    return u
+
 def read_json(file_id):
     p = download(file_id)
     return json.load(open(p, encoding='utf-8-sig'))
@@ -326,6 +331,12 @@ def main():
                 items.append((at, folder, files, n, job))
     items.sort(key=lambda x: x[0])
     ig_ok, ig_err = instagram_pass(items, now) if 'instagram' in ACC else (0, 0)
+    try:   # Threads (официальный API, своим токеном); сбой здесь не должен мешать YouTube и Instagram
+        import threads_pub
+        th_ok, th_err = threads_pub.run_pass(items, now, DRY, log, rename, s3url)
+        if th_ok or th_err: log('Threads: опубликовано %d, ошибок %d' % (th_ok, th_err))
+        ig_err += th_err
+    except Exception as e: ig_err += 1; log('ОШИБКА Threads:', e)
     if os.environ.get('IG_ONLY') == '1':   # частые запуски у слотов: только Instagram, квоту YouTube не трогаем
         log('Только Instagram: опубликовано %d, ошибок %d' % (ig_ok, ig_err))
         if ig_err: sys.exit(1)
