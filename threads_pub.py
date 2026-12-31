@@ -44,7 +44,7 @@ def publish(job, url, uid, token, log, wait=20):
 def run_pass(items, now, dry, log, rename, s3url):
     ok = err = 0; accs = {}
     for at, folder, files, n, job in items:
-        if job.get('platform') != 'threads' or not n.startswith(('job_', 'igtry')) or at - now > EARLY: continue
+        if job.get('platform') != 'threads' or not n.startswith(('job_', 'igtry')) or (at - now > EARLY and not dry): continue
         fid = files[n]['id']; tries = int(n[5:].split('~')[0]) if n.startswith('igtry') else 0
         base = (n.split('~', 1)[1] if tries else n.split('_', 1)[1])[:-5]
         log('%s/%s: Threads (выход %s, попыток было %d)' % (folder['name'], n, job['at'], tries))
@@ -52,7 +52,10 @@ def run_pass(items, now, dry, log, rename, s3url):
             name = job['account']
             if name not in accs: accs[name] = account(name)
             if not accs[name]: log('  нет токена, пропускаю'); err += 1; continue
-            if dry: log('  подключение OK'); continue
+            if dry:   # проверка всей очереди: токен, видео на Диске, публичная ссылка
+                u = s3url(files[job['video']]['id']) if job.get('video') else None
+                if u: urllib.request.urlopen(urllib.request.Request(u, headers={'Range': 'bytes=0-99'}), timeout=60).read()
+                log('  проверка OK: токен, видео и ссылка'); continue
             uid, token = accs[name]
             done = lambda mid: rename(fid, 'done_%s~th%s~%s.json' % (base, mid, at.astimezone(ZoneInfo('Europe/Kyiv')).date()))
             mid = already(job['text'], uid, token, at)
