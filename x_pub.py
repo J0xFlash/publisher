@@ -6,7 +6,7 @@ X меняет refresh token при каждом продлении, поэто�
 import base64, datetime as dt, hashlib, json, os, time, traceback, urllib.error, urllib.parse, urllib.request, uuid
 from zoneinfo import ZoneInfo
 API = 'https://api.x.com/2/'
-ACC = {'empiresedge': {'env': 'X_EE', 'username': 'beastsbattle'}}
+ACC = {'empiresedge': {'env': 'X_EE', 'username': ('beastsbattle', 'greenolorstudio')}}
 EARLY, LATE, TRIES, PART = dt.timedelta(minutes=15), dt.timedelta(hours=2), 3, 4 * 1024 * 1024
 norm = lambda t: ' '.join((t or '').split())
 
@@ -57,7 +57,7 @@ def account(name, log):
         else: log('  ОШИБКА: новый ключ X не сохранён, понадобится повторный вход (ee_x.bat setup)')
     if not s.get('uid'):
         me = call('GET', 'users/me', s['access'])['data']
-        if me['username'].lower() != a['username']: raise RuntimeError('ключ от чужого профиля: %s' % me['username'])
+        if me['username'].lower() not in a['username']: raise RuntimeError('ключ от чужого профиля: %s' % me['username'])
         s['uid'] = me['id']
         try: save_state(env, s, sha)
         except Exception as e: log('  id профиля не сохранился:', e)
