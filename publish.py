@@ -337,6 +337,12 @@ def main():
         if th_ok or th_err: log('Threads: опубликовано %d, ошибок %d' % (th_ok, th_err))
         ig_err += th_err
     except Exception as e: ig_err += 1; log('ОШИБКА Threads:', e)
+    try:   # X (официальный API); ключи и правила в x_pub.py
+        import x_pub
+        x_ok, x_err = x_pub.run_pass(items, now, DRY, log, rename, s3url)
+        if x_ok or x_err: log('X: опубликовано %d, ошибок %d' % (x_ok, x_err))
+        ig_err += x_err
+    except Exception as e: ig_err += 1; log('ОШИБКА X:', e)
     if os.environ.get('IG_ONLY') == '1':   # частые запуски у слотов: только Instagram, квоту YouTube не трогаем
         log('Только Instagram: опубликовано %d, ошибок %d' % (ig_ok, ig_err))
         if ig_err: sys.exit(1)

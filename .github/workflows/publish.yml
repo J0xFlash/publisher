@@ -15,6 +15,7 @@ on:
       dry: {description: 'Только показать план', type: boolean, default: false}
       ig_only: {description: 'Только Instagram', type: boolean, default: false}
       ig_retry: {description: 'Повторить упавшие Instagram (fail_)', type: boolean, default: false}
+permissions: {contents: write}   # только для x_state.txt в ветке state
 concurrency: {group: publish, cancel-in-progress: false}
 jobs:
   run:
@@ -29,5 +30,9 @@ jobs:
         env:
           COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
           THREADS_TOKEN_EE: ${{ secrets.THREADS_TOKEN_EE }}
+          X_EE_CLIENT: ${{ secrets.X_EE_CLIENT }}
+          X_EE_SEED: ${{ secrets.X_EE_SEED }}
+          X_EE_KEY: ${{ secrets.X_EE_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
           IG_RETRY_FAILED: ${{ inputs.ig_retry && '1' || '0' }}
           IG_ONLY: ${{ (inputs.ig_only || (github.event_name == 'schedule' && github.event.schedule != '15 7 * * *' && github.event.schedule != '15 8,13,19 * * *')) && '1' || '0' }}
