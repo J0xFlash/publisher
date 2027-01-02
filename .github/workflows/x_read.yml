@@ -5,6 +5,8 @@ on:
     inputs:
       since: {description: 'id последнего виденного', type: string, default: ''}
       nonce: {description: 'метка запроса', type: string, default: ''}
+      mode: {description: 'пусто: упоминания, own: наши посты, search: поиск', type: string, default: ''}
+      query: {description: 'запрос для search', type: string, default: ''}
 permissions: {contents: write}
 concurrency: {group: publish, cancel-in-progress: false}   # общая с publish: ключ X нельзя продлевать из двух мест сразу
 jobs:
@@ -24,3 +26,5 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SINCE: ${{ inputs.since }}
           NONCE: ${{ inputs.nonce }}
+          MODE: ${{ inputs.mode }}
+          QUERY: ${{ inputs.query }}
