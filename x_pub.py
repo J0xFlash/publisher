@@ -120,3 +120,20 @@ def run_pass(items, now, dry, log, rename, s3url):
         except Exception as e:
             err += 1; log('  ОШИБКА X, повтор при следующем запуске:', e); traceback.print_exc()
     return ok, err
+
+# ---------- чтение упоминаний (workflow x_read) ----------
+def pcbox(client):   # ключ, который есть и в облаке, и на ПК
+    from nacl.secret import SecretBox
+    return SecretBox(hashlib.sha256(('mentions' + client).encode()).digest())
+def mentions(since, nonce):
+    uid, token = account('empiresedge', print)
+    r = call('GET', 'users/%s/mentions' % uid, token, max_results=25, expansions='author_id', **{'tweet.fields': 'created_at'}, **({'since_id': since} if since.isdigit() else {}))
+    try: sha = gh('GET', 'x_mentions.txt?ref=state')['sha']
+    except RuntimeError as e:
+        if 'HTTP 404' not in str(e): raise
+        sha = None
+    c = base64.b64encode(base64.b64encode(bytes(pcbox(os.environ['X_EE_CLIENT']).encrypt(json.dumps({'nonce': nonce, 'data': r}).encode())))).decode()
+    gh('PUT', 'x_mentions.txt', {'message': 'x mentions', 'branch': 'state', 'content': c, **({'sha': sha} if sha else {})})
+    print('упоминаний:', len(r.get('data', [])))
+
+if __name__ == '__main__': mentions(os.environ.get('SINCE', ''), os.environ.get('NONCE', ''))

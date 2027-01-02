@@ -1,0 +1,26 @@
+name: x_read
+# Новые упоминания и ответы в X, по команде с ПК (ee_x.bat replies). Результат зашифрован в ветке state, x_mentions.txt.
+on:
+  workflow_dispatch:
+    inputs:
+      since: {description: 'id последнего виденного', type: string, default: ''}
+      nonce: {description: 'метка запроса', type: string, default: ''}
+permissions: {contents: write}
+concurrency: {group: publish, cancel-in-progress: false}   # общая с publish: ключ X нельзя продлевать из двух мест сразу
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q pynacl
+      - run: python x_pub.py
+        env:
+          X_EE_CLIENT: ${{ secrets.X_EE_CLIENT }}
+          X_EE_SEED: ${{ secrets.X_EE_SEED }}
+          X_EE_KEY: ${{ secrets.X_EE_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          SINCE: ${{ inputs.since }}
+          NONCE: ${{ inputs.nonce }}
